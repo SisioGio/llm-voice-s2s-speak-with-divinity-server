@@ -1,0 +1,238 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  divinewhisper-backend-template
+
+Resources:
+
+
+
+  
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      
+      AttributeDefinitions:
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: email
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+
+
+  UsageEntriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: email
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        Enabled: true
+        AttributeName: ttl
+
+
+
+
+  TransactionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: Transactions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: transaction_id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: transaction_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI_ByStatus
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  AuthFunctions:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.lambda_handler
+      Runtime: python3.8
+      Role: !GetAtt LambdaExecutionRole.Arn
+      CodeUri: src/auth/
+      MemorySize: 1024
+      Timeout: 60
+      Events:
+        StatusApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApiGateway
+            Path: /auth/{proxy+}
+            Method: ANY
+      Environment:
+          Variables:
+            USERS_TABLE: !Ref UsersTable
+            REFRESH_SECRET_KEY: f"FSDNFJSANDFAJSDFURY34R5349856FDUNIDNSIFUHASFOIUSADFUIASYG!!!!\DF;DSF]S[GSG\DFG'D\FG]"
+            SECRET_KEY: "DSADFERA3456T326325T23453WAEFDSDFAS45Q3453245RWEFASDFASTA"
+            FRONTEND_BASE_URL: "https://www.airbnb.finbotix.de"
+            JWT_EXPIRATION: 3600
+            
+            ACCESS_TOKEN_EXPIRATION: 3600
+
+
+  UsageFunctions:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.lambda_handler
+      Runtime: python3.8
+      Role: !GetAtt LambdaExecutionRole.Arn
+      CodeUri: src/usage/
+      MemorySize: 1024
+      Timeout: 60
+      Events:
+        StatusApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApiGateway
+            Path: /usage/{proxy+}
+            Method: ANY
+            Auth:
+                Authorizer: MyLambdaAuthorizer
+      Environment:
+          Variables:
+            USERS_TABLE: !Ref UsersTable
+            USAGE_TABLE: !Ref UsageEntriesTable
+
+      
+
+  BillingFunctions:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.lambda_handler
+      Runtime: python3.8
+      Role: !GetAtt LambdaExecutionRole.Arn
+      CodeUri: src/payments/
+      MemorySize: 1024
+      Timeout: 60
+      Events:
+        StatusApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApiGateway
+            Path: /billing/{proxy+}
+            Method: ANY
+            
+      Environment:
+          Variables:
+            USERS_TABLE: !Ref UsersTable
+            USAGE_TABLE: !Ref UsageEntriesTable
+
+      
+
+  AuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.authorizer
+      Runtime: python3.8
+      Role: !GetAtt LambdaExecutionRole.Arn
+      CodeUri: src/authorizer/
+      MemorySize: 1024
+      Timeout: 60
+      Environment:
+          Variables:
+            SECRET_KEY: "DSADFERA3456T326325T23453WAEFDSDFAS45Q3453245RWEFASDFASTA"
+            USERS_TABLE: !Ref UsersTable
+
+
+
+  # API Gateway for Lambda Functions (provides endpoints)
+  ApiGateway:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: DivineWhisperApi
+      Description: Template API for DivineWhisperApi
+      StageName: prod
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+      Auth:
+        Authorizers:
+          MyLambdaAuthorizer:
+            FunctionArn: !GetAtt AuthorizerFunction.Arn
+            FunctionPayloadType: REQUEST
+            AuthorizerResultTtlInSeconds: 0
+            Identity:
+              Headers:
+                - Authorization
+  
+
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: 
+                - lambda.amazonaws.com
+            Action: 
+              - sts:AssumeRole
+      Policies:
+        - PolicyName: LambdaBedrockDynamoDBPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - "dynamodb:PutItem"
+                  - "dynamodb:GetItem"
+                  - "dynamodb:UpdateItem"
+                  - "dynamodb:Query"
+                  - "dynamodb:Scan"
+                  - "dynamodb:DeleteItem"
+                Resource:
+                 
+                  - !GetAtt UsersTable.Arn
+                  - !GetAtt TransactionsTable.Arn
+                  - !GetAtt UsageEntriesTable.Arn
+
+                  
+             
+              - Effect: Allow
+                Action:
+                  - "logs:CreateLogGroup"
+                  - "logs:CreateLogStream"
+                  - "logs:PutLogEvents"
+                  - "ses:SendEmail"
+                  - "ses:SendRawEmail"
+                Resource: "*"
+
+    
+
+            
+Outputs:
+  ApiUrl:
+    Description: "API Gateway URL"
+    Value: !Sub "https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/prod"
